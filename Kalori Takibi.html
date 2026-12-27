@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Kalori Takibi</title>
+<meta name="claude:search" content="Türkçe kalori takip uygulaması. Yemek fotoğrafı yükleyip ya da yemeği yazıp yaklaşık kalori ve makro tahmini alınır, elle de eklenir. Günlük hedef halkası ve öğün listesi vardır.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f6f2;--card:#fff;--ink:#17211b;--mute:#68746c;--line:#e1e6df;--acc:#1f7a4d;--accink:#fff;--over:#c2462e}
+@media (prefers-color-scheme:dark){:root{--bg:#111512;--card:#1a201c;--ink:#e9efe9;--mute:#97a39b;--line:#2b342e;--acc:#4cc286;--accink:#08130c;--over:#f0806a}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:16px;display:grid;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;min-width:0}
+h2{font-size:15px;margin:0 0 10px}
+button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:10px 14px;cursor:pointer;text-align:center}
+.pri{background:var(--acc);border-color:var(--acc);color:var(--accink);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+input{font:inherit;width:100%;min-width:0;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1;min-width:0}
+.mute{color:var(--mute);font-size:13px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<style>.nav button{flex:0 0 46px}.nav b{text-align:center}</style>
+<div class="row nav"><button id="prev" aria-label="Önceki gün">‹</button><b id="day">Bugün</b><button id="next" aria-label="Sonraki gün">›</button></div>
+
+<style>.sum{display:flex;gap:16px;align-items:center}.ring{width:124px;height:124px;border-radius:50%;background:conic-gradient(var(--acc) 0%,var(--line) 0);display:grid;place-items:center;flex:none}.ring div{width:100px;height:100px;border-radius:50%;background:var(--card);display:grid;place-content:center;text-align:center}.ring b{font-size:26px;font-variant-numeric:tabular-nums}.goal{width:90px}</style>
+<section class="card sum">
+<div class="ring" id="ring"><div><b id="total">0</b><span class="mute">kcal</span></div></div>
+<div><div id="left"></div><div class="mute" id="macros"></div>
+<label class="mute">Günlük hedef<br><input class="goal" id="goal" type="number" inputmode="numeric" min="500" max="8000" value="2000"></label></div>
+</section>
+
+<style>.pick{display:block}#preview{width:100%;max-height:240px;object-fit:cover;border-radius:12px;margin-top:10px}.ai{display:grid;gap:8px}.res{display:grid;grid-template-columns:1fr 92px;gap:8px;align-items:center;border-top:1px solid var(--line);padding:8px 0}</style>
+<section class="card ai" id="aiCard">
+<h2 style="margin:0">Fotoğraftan veya yazıyla hesapla</h2>
+<label class="btn pri pick" id="pickLabel">📷 Fotoğraf yükle<input id="file" type="file" accept="image/*" hidden></label>
+<img id="preview" alt="Seçilen yemek" hidden>
+<input id="desc" placeholder="Not ya da yemek: 1 porsiyon mantı, yoğurtlu">
+<button id="analyze">Kaloriyi hesapla</button>
+<div class="mute" id="status" role="status">Tahminler yaklaşıktır; porsiyon ve yağ miktarı sonucu değiştirir.</div>
+<div id="results"></div>
+<button class="pri" id="addAll" hidden>Günlüğe ekle</button>
+</section>
+
+<section class="card">
+<h2>Elle ekle</h2>
+<form id="manual" class="row"><input id="mname" placeholder="Yemek" required><input id="mkcal" type="number" inputmode="numeric" min="0" max="10000" placeholder="kcal" required style="flex:0 0 84px"><button class="pri" style="flex:0 0 auto">Ekle</button></form>
+</section>
+
+<style>.meal{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:8px 0}.meal span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}.meal button{padding:4px 10px}</style>
+<section class="card"><h2>Öğünler</h2><div id="list" class="mute">Yükleniyor…</div><div class="mute" id="saveNote"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const key=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+let cur=new Date(),meals=[],goal=2000,db=null,base="",unsub=null,sample=null,blob=null,found=[];
+const num=v=>Math.max(0,Math.round(Number(v)||0));
+const el=(t,text,cls)=>{const e=document.createElement(t);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{$("saveNote").textContent="Bu cihazda kayıt yapılamıyor."}}};
+
+function render(){
+  const today=key(new Date());
+  $("day").textContent=key(cur)===today?"Bugün":cur.toLocaleDateString("tr-TR",{day:"numeric",month:"long",weekday:"long"});
+  $("next").disabled=key(cur)>=today;
+  const sum=f=>meals.reduce((a,m)=>a+num(m[f]),0),t=sum("kcal");
+  $("total").textContent=t;
+  $("left").textContent=t<=goal?(goal-t)+" kcal kaldı":(t-goal)+" kcal aşıldı";
+  $("ring").style.background=`conic-gradient(var(${t>goal?"--over":"--acc"}) ${Math.min(100,t/goal*100)}%,var(--line) 0)`;
+  $("macros").textContent=`Protein ${sum("protein")} g · Karb ${sum("carb")} g · Yağ ${sum("fat")} g`;
+  const list=$("list");list.replaceChildren();
+  if(!meals.length){list.textContent="Bu gün için kayıt yok.";return}
+  list.className="";
+  [...meals].sort((a,b)=>a.at-b.at).forEach(m=>{
+    const r=el("div",null,"meal"),x=el("button","✕");x.setAttribute("aria-label",m.name+" sil");
+    x.onclick=()=>remove(m.id);
+    r.append(el("span",m.name),el("b",num(m.kcal)+" kcal"),x);list.append(r);
+  });
+}
+const fail=()=>{$("saveNote").textContent="Kaydedilemedi, tekrar dene."};
+function load(){
+  const day=key(cur);
+  if(unsub){unsub();unsub=null}
+  if(db){
+    meals=[];render();$("list").textContent="Yükleniyor…";
+    unsub=db.collection(base).where("date","==",day).onSnapshot(s=>{if(day!==key(cur))return;meals=s.docs.map(d=>({...d.data(),id:d.id}));render()},()=>{$("list").textContent="Kayıtlar yüklenemedi. Sayfayı yenile."});
+  }else{meals=ls.get("kt:"+day)||[];render()}
+}
+async function add(items){
+  const day=key(cur);
+  const rows=items.map((m,i)=>({id:"m"+Date.now()+i+Math.random().toString(36).slice(2,6),date:day,at:Date.now()+i,name:String(m.name||"Yemek").slice(0,120),kcal:num(m.kcal),protein:num(m.protein),carb:num(m.carb),fat:num(m.fat)}));
+  if(db){for(const {id,...d} of rows){try{await db.doc(base+"/"+id).set(d)}catch{fail()}}}
+  else{meals=meals.concat(rows);ls.set("kt:"+day,meals);render()}
+}
+async function remove(id){
+  if(db){try{await db.doc(base+"/"+id).delete()}catch{fail()}}
+  else{meals=meals.filter(m=>m.id!==id);ls.set("kt:"+key(cur),meals);render()}
+}
+$("prev").onclick=()=>{cur.setDate(cur.getDate()-1);load()};
+$("next").onclick=()=>{cur.setDate(cur.getDate()+1);load()};
+$("goal").onchange=async()=>{goal=Math.min(8000,Math.max(500,num($("goal").value)));$("goal").value=goal;render();
+  if(db){try{await db.doc(base+"/goal").set({goal})}catch{fail()}}else ls.set("kt:goal",goal)};
+$("manual").onsubmit=e=>{e.preventDefault();add([{name:$("mname").value,kcal:$("mkcal").value}]);e.target.reset()};
+
+$("file").onchange=()=>{
+  const f=$("file").files[0];if(!f)return;
+  const url=URL.createObjectURL(f),img=new Image();
+  img.onload=()=>{
+    const k=Math.min(1,1280/Math.max(img.width,img.height)),c=document.createElement("canvas");
+    c.width=img.width*k;c.height=img.height*k;c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+    c.toBlob(b=>{blob=b;$("preview").src=url;$("preview").hidden=false;clearResults();analyze()},"image/jpeg",.85);
+  };
+  img.onerror=()=>{$("status").textContent="Bu görsel açılamadı. JPG veya PNG dene."};
+  img.src=url;$("file").value="";
+};
+function clearResults(){found=[];$("results").replaceChildren();$("addAll").hidden=true}
+async function analyze(){
+  const note=$("desc").value.trim();
+  if(!sample){$("status").textContent="Yapay zekâ analizi bu görünümde kullanılamıyor. Elle ekleyebilirsin.";return}
+  if(!blob&&!note){$("status").textContent="Önce fotoğraf yükle ya da yemeği yaz.";return}
+  $("analyze").disabled=true;$("file").disabled=true;$("status").textContent="Hesaplanıyor…";clearResults();
+  const prompt=`Sen bir besin değeri tahmincisisin. ${blob?"Fotoğraftaki yiyecek ve içecekleri tanı, görünen porsiyona göre":"Aşağıda yazılan yiyeceklerin"} kalori ve makrolarını tahmin et. Türk mutfağını dikkate al.
+Kullanıcı notu: ${JSON.stringify(note)}
+Yalnızca şu JSON'u döndür: {"items":[{"name":"Türkçe ad","portion":"tahmini porsiyon, gram","kcal":0,"protein":0,"carb":0,"fat":0}]}
+Yiyecek yoksa {"items":[]}.`;
+  try{
+    const opts={cache:false};
+    if(blob){const lim=await sample.limits();if(!lim.images){$("status").textContent="Bu görünümde fotoğraf analizi desteklenmiyor. Fotoğrafı kaldırıp yemeği yazabilirsin.";blob=null;$("preview").hidden=true;return}opts.images=[blob]}
+    const out=await sample.json(prompt,opts);
+    found=Array.isArray(out&&out.items)?out.items.slice(0,20):[];
+    if(!found.length){$("status").textContent="Yiyecek bulunamadı. Daha net bir fotoğraf ya da açıklama dene.";return}
+    found.forEach(m=>{
+      const r=el("div",null,"res"),info=el("div"),inp=el("input");
+      info.append(el("div",String(m.name)),el("div",`${m.portion||""} · P ${num(m.protein)} K ${num(m.carb)} Y ${num(m.fat)}`,"mute"));
+      inp.type="number";inp.min=0;inp.value=num(m.kcal);inp.setAttribute("aria-label",m.name+" kalorisi");
+      const o={k:num(m.kcal),p:num(m.protein),c:num(m.carb),f:num(m.fat)};
+      inp.oninput=()=>{const q=o.k?num(inp.value)/o.k:1;m.kcal=num(inp.value);m.protein=o.p*q;m.carb=o.c*q;m.fat=o.f*q};
+      r.append(info,inp);$("results").append(r);
+    });
+    $("addAll").hidden=false;$("status").textContent="Gerekirse kaloriyi düzelt, sonra ekle.";
+  }catch(e){
+    $("status").textContent=e&&e.code==="rate_limited"?"Kullanım sınırına ulaşıldı. Biraz sonra dene.":e&&e.code==="not_granted"?"Analiz için izin verilmedi.":"Analiz yapılamadı, tekrar dene.";
+  }finally{$("analyze").disabled=false;$("file").disabled=false}
+}
+$("analyze").onclick=analyze;
+$("addAll").onclick=()=>{add(found);clearResults();blob=null;$("preview").hidden=true;$("desc").value="";$("status").textContent="Eklendi."};
+
+(async()=>{
+  const use=n=>window.claude?.use?window.claude.use(n).catch(()=>null):Promise.resolve(null);
+  use("sample").then(s=>sample=s);
+  const [d,u]=await Promise.all([use("db"),use("user")]);
+  const id=d&&u?await u.id().catch(()=>null):null;
+  if(d&&id){db=d;base="data/users/"+id;
+    db.doc(base+"/goal").onSnapshot(s=>{if(s.exists&&document.activeElement!==$("goal")){goal=s.data().goal;$("goal").value=goal;render()}},()=>{});
+  }else{goal=ls.get("kt:goal")||2000;$("goal").value=goal;$("saveNote").textContent="Kayıtlar yalnızca bu cihazda tutuluyor."}
+  load();
+})();
+</script>
+</body>
+</html>
